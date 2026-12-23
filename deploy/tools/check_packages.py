@@ -12,7 +12,9 @@ Para cada paquete:
   sha256 de ese archivo;
 - los huecos (un null o un marcador <...> donde el despliegue necesita un
   valor) son exactamente los que declara deploy/packages/expected_gaps.json;
-  un paquete *-dev-* no puede tener ninguno.
+  un paquete *-dev-* solo puede tener los huecos conocidos que ese archivo
+  acepta con su motivo (hoy solo identity.chg: saly-main no tiene registro de
+  CHG); cualquier otro hueco en dev falla.
 
 Uso: python3 deploy/tools/check_packages.py [--self-test]
 Sale con 0 si todo pasa y con 1 si algo falla. Una línea por comprobación.
@@ -98,7 +100,8 @@ def schema() -> dict:
     return json.loads(data)
 
 
-def check(name: str, package: object, expected: list[str] | None, validator) -> list[str]:
+def check(name: str, package: object, expected: list[str] | None, validator,
+          accepted: dict[str, dict]) -> list[str]:
     problems = [f"SCHEMA:{'.'.join(map(str, e.absolute_path)) or '$'}:{e.validator}"
                 for e in sorted(validator.iter_errors(package), key=lambda e: list(e.absolute_path))]
     if problems:
@@ -126,8 +129,13 @@ def check(name: str, package: object, expected: list[str] | None, validator) -> 
             print(f"MIGRATION_CHECKSUM_OK:{name}:{item['file']}:{item['checksum']}")
     found = holes(package)
     print(f"GAPS:{name}:{len(found)}:{','.join(found) or '-'}")
-    if "-dev-" in name and found:
-        problems.append(f"DEV_PACKAGE_HAS_GAPS:{','.join(found)}")
+    known = {gap for gap, row in accepted.items() if name in row["applies_to"]}
+    unaccepted = [gap for gap in found if gap not in known]
+    for gap in found:
+        if gap in known:
+            print(f"KNOWN_GAP_ACCEPTED:{name}:{gap}")
+    if "-dev-" in name and unaccepted:
+        problems.append(f"DEV_PACKAGE_HAS_GAPS:{','.join(unaccepted)}")
     if expected is None:
         problems.append("EXPECTED_GAPS_NOT_DECLARED")
     elif found != sorted(expected):
@@ -135,10 +143,10 @@ def check(name: str, package: object, expected: list[str] | None, validator) -> 
     return problems
 
 
-def run(packages: dict[str, object], expected: dict, validator) -> int:
+def run(packages: dict[str, object], expected: dict, validator, accepted: dict[str, dict]) -> int:
     failed = 0
     for name, package in sorted(packages.items()):
-        problems = check(name, package, expected.get(name), validator)
+        problems = check(name, package, expected.get(name), validator, accepted)
         print(f"PACKAGE:{name}:{'OK' if not problems else 'FAIL'}")
         for problem in problems:
             print(f"  {problem}")
@@ -146,7 +154,7 @@ def run(packages: dict[str, object], expected: dict, validator) -> int:
     return failed
 
 
-def self_test(packages: dict[str, object], expected: dict, validator) -> int:
+def self_test(packages: dict[str, object], expected: dict, validator, accepted: dict[str, dict]) -> int:
     """The control fails on each broken copy of the dev package (never written)."""
     dev_name = next(n for n in packages if "-dev-" in n)
     dev = packages[dev_name]
@@ -160,6 +168,10 @@ def self_test(packages: dict[str, object], expected: dict, validator) -> int:
     cases = {
         "wrong_checksum": broken(lambda p: p["database"]["migrations"][0].update(checksum="0" * 64)),
         "dev_with_gap": broken(lambda p: p["runtime"]["core"].update(health_path=None)),
+        # identity.chg is the only accepted gap: another identity hole still fails.
+        "dev_with_pr_gap": broken(lambda p: p["identity"].update(pr=None)),
+        "dev_with_merged_at_gap": broken(lambda p: p["identity"].update(merged_at=None)),
+        "dev_with_dockerfile_gap": broken(lambda p: p["units"][0]["build"].update(dockerfile=None)),
         "commit_not_on_main": broken(lambda p: p["identity"].update(commit_sha="0" * 40)),
         "stale_package_sha256": copy.deepcopy(dev) | {"project": "saly"},
         "not_schema": broken(lambda p: p["units"][0].update(platform="linux/s390x")),
@@ -167,7 +179,7 @@ def self_test(packages: dict[str, object], expected: dict, validator) -> int:
     cases["stale_package_sha256"]["identity"] = dict(dev["identity"], package_sha256="1" * 64)
     misses = 0
     for case, package in cases.items():
-        problems = check(dev_name, package, expected.get(dev_name), validator)
+        problems = check(dev_name, package, expected.get(dev_name), validator, accepted)
         print(f"SELF_TEST:{case}:{'REJECTED' if problems else 'NOT_REJECTED'}:{problems[:1]}")
         misses += not problems
     return misses
@@ -178,15 +190,22 @@ def main(argv: list[str]) -> int:
 
     validator = jsonschema.Draft202012Validator(
         schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
-    expected = json.loads(EXPECTED.read_text("utf-8"))["expected_gaps"]
+    declared = json.loads(EXPECTED.read_text("utf-8"))
+    expected = declared["expected_gaps"]
+    accepted = declared["known_gaps"]
+    for gap, row in accepted.items():
+        if not row.get("reason") or not row.get("applies_to"):
+            print(f"KNOWN_GAP_WITHOUT_REASON:{gap}")
+            return 1
+        print(f"KNOWN_GAP:{gap}:{','.join(row['applies_to'])}:{row['reason']}")
     packages = {p.name: json.loads(p.read_text("utf-8"))
                 for p in sorted(PACKAGES.glob("*.json")) if p != EXPECTED}
     if not packages:
         print("NO_PACKAGES")
         return 1
-    failed = run(packages, expected, validator)
+    failed = run(packages, expected, validator, accepted)
     if "--self-test" in argv:
-        failed += self_test(packages, expected, validator)
+        failed += self_test(packages, expected, validator, accepted)
     print(f"CHECK_PACKAGES:{'PASS' if not failed else 'FAIL'}")
     return 1 if failed else 0
 

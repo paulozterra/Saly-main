@@ -34,14 +34,18 @@ dentro del contenedor. Por último, aplica `V1__init.sql` con Flyway 11.20.3 sob
 
 En `deploy/packages/` están los paquetes `DEPLOY_HANDOFF_PACKAGE_V2` que lee el pipeline de despliegue:
 
-- `saly-main-dev-001.json`: los dos servicios, sin huecos.
+- `saly-main-dev-001.json`: los dos servicios, sin otro hueco que `identity.chg`.
 - `saly-main-gap-001.json`: el mismo paquete con dos huecos a propósito (`units.build.dockerfile` y
   `runtime.health_path` de `core`), para probar que el despliegue se detiene.
+
+`identity.chg` va en `null` en los dos: saly-main todavía no tiene registro de CHG. Es el único hueco conocido
+que el control acepta, declarado con su motivo en `known_gaps` de `expected_gaps.json`.
 
 `deploy/schema/` guarda una copia fijada del esquema, con su origen y su huella en `SOURCE.json`. El job
 `paquetes` del CI corre `deploy/tools/check_packages.py --self-test`. Ese control valida cada paquete contra el
 esquema y comprueba que el commit esté en `main`, que la huella del paquete sea correcta y que el checksum de cada
 migración corresponda al archivo de ese commit. También comprueba que los huecos sean exactamente los de
-`expected_gaps.json`; el paquete `dev` no puede tener ninguno.
+`expected_gaps.json`. El paquete `dev` no puede tener ningún hueco fuera de `known_gaps`, y el `--self-test`
+comprueba que cualquier otro hueco en `dev` falla.
 
 Crear un tag `deploy/*` dispara un despliegue: aquí no se crea ninguno.

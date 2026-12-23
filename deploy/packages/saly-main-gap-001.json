@@ -8,9 +8,9 @@
     "repo": "paulozterra/saly-main",
     "commit_sha": "94a1bd5a621dc9a9fd009f45ee5f5f86f478d159",
     "pr": 1,
-    "chg": "CHG-1115",
+    "chg": null,
     "merged_at": "2026-12-23T18:13:51Z",
-    "package_sha256": "749269e3603c8b8206d1fad4fa8c00c7f2efdc097cdc41dc5735b247589158d6"
+    "package_sha256": "b986ae10e96ae4d0d9f62ec225933b5640e4fbd8653b8d53f3fffd6f6b222e92"
   },
   "units": [
     {

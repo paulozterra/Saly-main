@@ -1,8 +1,20 @@
 {
-  "description": "Huecos esperados por paquete (nombres de campo sin índices). Un paquete -dev- no puede tener ninguno.",
+  "description": "Huecos esperados por paquete (nombres de campo sin índices). Un paquete -dev- solo puede tener los huecos de known_gaps; cualquier otro falla.",
+  "known_gaps": {
+    "identity.chg": {
+      "reason": "saly-main no tiene registro de CHG: identity.chg queda en null hasta que exista uno (decisión del owner, 23/12/2026). La plantilla de despliegue acepta chg: null.",
+      "applies_to": [
+        "saly-main-dev-001.json",
+        "saly-main-gap-001.json"
+      ]
+    }
+  },
   "expected_gaps": {
-    "saly-main-dev-001.json": [],
+    "saly-main-dev-001.json": [
+      "identity.chg"
+    ],
     "saly-main-gap-001.json": [
+      "identity.chg",
       "runtime.health_path",
       "units.build.dockerfile"
     ]
