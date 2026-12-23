@@ -66,6 +66,14 @@ Para `core`, el CI agrega cuatro controles:
 - `mvn verify` con la caché de Maven vacía, cronometrado;
 - las rutas reservadas.
 
+**Descargas de Maven en el CI:** Maven Central a veces responde 429, así que el CI no depende de él solo.
+- **Reintentos:** `MAVEN_ARGS` reintenta con espera los 429 y 503.
+- **Espejo:** los `mvn` del CI leen `.github/maven/settings.xml`, que usa el espejo de Google y deja Central como
+  respaldo.
+- **Imágenes:** se construyen con `--build-context`, que pone la misma base `maven` con ese `settings.xml`.
+- **Los `Dockerfile` no cambian:** quien los construya tal cual, como el despliegue, usa la base original, sin
+  secretos ni configuración extra.
+
 ## Paquetes de despliegue
 
 En `deploy/packages/` están los paquetes `DEPLOY_HANDOFF_PACKAGE_V2` que lee el pipeline de despliegue:

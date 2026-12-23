@@ -1,0 +1,36 @@
+<!-- Solo para el CI (no lo usan los Dockerfile ni el despliegue). Equivalente al
+     espejo T57 del sandbox: Maven Central servido por el espejo de Google, con
+     Central como respaldo (sigue en la lista de repositorios), y reintentos con
+     espera ante 429 y 503. Sin credenciales. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <profiles>
+    <profile>
+      <id>saly-maven-mirror</id>
+      <properties>
+        <aether.remoteRepositoryFilter.prefixes>false</aether.remoteRepositoryFilter.prefixes>
+        <aether.transport.http.retryHandler.count>6</aether.transport.http.retryHandler.count>
+        <aether.transport.http.retryHandler.interval>10000</aether.transport.http.retryHandler.interval>
+        <aether.transport.http.retryHandler.serviceUnavailable>429,503</aether.transport.http.retryHandler.serviceUnavailable>
+      </properties>
+      <repositories>
+        <repository>
+          <id>google-maven-central</id>
+          <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>false</enabled></snapshots>
+        </repository>
+      </repositories>
+      <pluginRepositories>
+        <pluginRepository>
+          <id>google-maven-central</id>
+          <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>false</enabled></snapshots>
+        </pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+  <activeProfiles>
+    <activeProfile>saly-maven-mirror</activeProfile>
+  </activeProfiles>
+</settings>

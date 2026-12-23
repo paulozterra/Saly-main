@@ -11,6 +11,19 @@ on:
 permissions:
   contents: read
 
+env:
+  # Maven Central limita a veces con 429: reintentos con espera (como T27.1 del sandbox).
+  # Los mvn de los jobs leen además .github/maven/settings.xml (espejo de Google con
+  # Central de respaldo) y las imágenes lo reciben como base Maven del CI (ver abajo).
+  MAVEN_ARGS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=10000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,503
+    -Daether.remoteRepositoryFilter.prefixes=false
+  # La base Maven que nombran los Dockerfile (FROM ... AS build), tal cual.
+  MAVEN_BASE: maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237
+  MAVEN_BASE_CI: saly-ci/maven-mirror:3.9.11-eclipse-temurin-21
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,6 +66,13 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: ${{ matrix.service }}/pom.xml
+      - name: Espejo de Maven Central con Central de respaldo
+        run: |
+          maven_home="$(mvn -v | sed -n 's/^Maven home: //p')"
+          test -n "$maven_home" && test -d "$maven_home/conf"
+          sudo cp .github/maven/settings.xml "$maven_home/conf/settings.xml"
+          grep -q maven-central.storage-download.googleapis.com "$maven_home/conf/settings.xml"
+          echo "MAVEN_MIRROR:global-settings:$maven_home/conf/settings.xml"
       - name: mvn verify
         working-directory: ${{ matrix.service }}
         run: |
@@ -84,10 +104,32 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
         with:
           persist-credentials: false
+      - name: Base Maven del CI con el espejo (los Dockerfile no cambian)
+        run: |
+          # La misma imagen que nombra el Dockerfile, más el settings.xml del espejo.
+          # docker build --build-context la pone en lugar de esa base solo en el CI;
+          # quien construya el Dockerfile tal cual (el despliegue) usa la base original.
+          context="$RUNNER_TEMP/maven-mirror"; mkdir -p "$context"
+          cp .github/maven/settings.xml "$context/settings.xml"
+          printf '%s\n' "FROM $MAVEN_BASE" 'COPY settings.xml /usr/share/maven/conf/settings.xml' > "$context/Dockerfile"
+          docker build -q -t "$MAVEN_BASE_CI" "$context"
+          docker run --rm "$MAVEN_BASE_CI" grep -q maven-central.storage-download.googleapis.com /usr/share/maven/conf/settings.xml
+          echo "MAVEN_BASE_CI:$MAVEN_BASE_CI:FROM:$MAVEN_BASE"
       - name: Construir la imagen linux/arm64 desde su carpeta
         run: |
-          docker build --platform linux/arm64 -f "$SERVICE/Dockerfile" -t "saly-$SERVICE:ci" "$SERVICE"
+          docker build --platform linux/arm64 --build-context "$MAVEN_BASE=docker-image://$MAVEN_BASE_CI" \
+            -f "$SERVICE/Dockerfile" -t "saly-$SERVICE:ci" "$SERVICE"
           echo "BUILD_EXIT:$SERVICE:0"
+      - name: Las dependencias de la imagen salieron del espejo
+        run: |
+          # Etapa de build (de la caché de la construcción anterior): de qué repositorio salió cada artefacto.
+          docker build -q --platform linux/arm64 --build-context "$MAVEN_BASE=docker-image://$MAVEN_BASE_CI" \
+            --target build -f "$SERVICE/Dockerfile" -t "saly-$SERVICE:build" "$SERVICE" > /dev/null
+          docker run --rm "saly-$SERVICE:build" sh -c \
+            "find /root/.m2/repository -name _remote.repositories -exec cat {} + | grep -oE '>[A-Za-z0-9_.-]+=' | sort | uniq -c" \
+            > sources.txt
+          sed "s/^ */MAVEN_SOURCES:$SERVICE: /" sources.txt
+          grep -q 'google-maven-central=' sources.txt
       - name: Plataforma y usuario de la imagen
         run: |
           platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "saly-$SERVICE:ci")
@@ -226,8 +268,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
         with:
           persist-credentials: false
+      - name: Base Maven del CI con el espejo (los Dockerfile no cambian)
+        run: |
+          # La misma imagen que nombra el Dockerfile, más el settings.xml del espejo.
+          # docker build --build-context la pone en lugar de esa base solo en el CI;
+          # quien construya el Dockerfile tal cual (el despliegue) usa la base original.
+          context="$RUNNER_TEMP/maven-mirror"; mkdir -p "$context"
+          cp .github/maven/settings.xml "$context/settings.xml"
+          printf '%s\n' "FROM $MAVEN_BASE" 'COPY settings.xml /usr/share/maven/conf/settings.xml' > "$context/Dockerfile"
+          docker build -q -t "$MAVEN_BASE_CI" "$context"
+          docker run --rm "$MAVEN_BASE_CI" grep -q maven-central.storage-download.googleapis.com /usr/share/maven/conf/settings.xml
+          echo "MAVEN_BASE_CI:$MAVEN_BASE_CI:FROM:$MAVEN_BASE"
       - name: Construir la imagen linux/arm64 de core
-        run: docker build --platform linux/arm64 -f core/Dockerfile -t saly-core:ci core
+        run: |
+          docker build --platform linux/arm64 --build-context "$MAVEN_BASE=docker-image://$MAVEN_BASE_CI" \
+            -f core/Dockerfile -t saly-core:ci core
       - name: Arrancar con DB_URL, DB_USERNAME y DB_PASSWORD y revisar la salud
         env:
           PGHOST: localhost
@@ -330,6 +385,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Espejo de Maven Central con Central de respaldo
+        run: |
+          maven_home="$(mvn -v | sed -n 's/^Maven home: //p')"
+          test -n "$maven_home" && test -d "$maven_home/conf"
+          sudo cp .github/maven/settings.xml "$maven_home/conf/settings.xml"
+          grep -q maven-central.storage-download.googleapis.com "$maven_home/conf/settings.xml"
+          echo "MAVEN_MIRROR:global-settings:$maven_home/conf/settings.xml"
       - name: mvn verify con un repositorio local vacío
         working-directory: core
         run: |
@@ -341,6 +403,8 @@ jobs:
           echo "MVN_VERIFY_COLD_EXIT:core:$rc"
           echo "MVN_VERIFY_COLD_SECONDS:core:$secs"
           echo "MVN_VERIFY_COLD_REPO_MB:core:$(du -sm "$repo" | cut -f1)"
+          find "$repo" -name _remote.repositories -print0 | xargs -0 cat | grep -oE '>[A-Za-z0-9_.-]+=' \
+            | sort | uniq -c | sed 's/^ */MAVEN_SOURCES:core-cold: /'
           grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:core-cold: /'
           exit "$rc"
 
