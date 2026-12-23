@@ -9,6 +9,8 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.EvaluationResult;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import pe.saly.core.InfoResource;
 
 /**
  * Las reglas de {@link CoreArchitecture}, probadas con clases de ejemplo que viven solo en las pruebas
@@ -30,6 +33,7 @@ class ArchitectureTest {
     /** Each bad case breaks exactly one rule. */
     static Stream<Arguments> badCases() {
         return Stream.of(
+                Arguments.of("outside", "codigo_principal_en_la_raiz"),
                 Arguments.of("layers", "capacidad_con_sus_tres_capas"),
                 Arguments.of("domaintoapp", "domain_sin_application_ni_infrastructure"),
                 Arguments.of("domainquarkus", "domain_sin_quarkus_jakarta_ni_jpa"),
@@ -52,8 +56,30 @@ class ArchitectureTest {
                 Arguments.of("sharedcap", "shared_sin_capacidades"));
     }
 
+    /**
+     * The root of each example: its own package, except {@code outside}, whose root is {@code outside.core} so that
+     * one of its classes is outside it.
+     */
+    private static final Map<String, String> ROOT_SUFFIX = Map.of("outside", ".core");
+
+    private static String root(String name) {
+        return FIXTURES + "." + name + ROOT_SUFFIX.getOrDefault(name, "");
+    }
+
     private static JavaClasses fixture(String name) {
         return new ClassFileImporter().importPackages(FIXTURES + "." + name);
+    }
+
+    /** Every class compiled from src/main/java, whatever its package (not only those under the root). */
+    static JavaClasses mainCode() throws URISyntaxException {
+        Path classes = Path.of(InfoResource.class
+                .getProtectionDomain()
+                .getCodeSource()
+                .getLocation()
+                .toURI());
+        return new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                .importPath(classes);
     }
 
     @Test
@@ -71,7 +97,7 @@ class ArchitectureTest {
     @ParameterizedTest(name = "{0} rompe {1}")
     @MethodSource("badCases")
     void eachBadExampleFailsItsRuleOnly(String name, String expectedRule) {
-        String root = FIXTURES + "." + name;
+        String root = root(name);
         JavaClasses classes = fixture(name);
         Map<String, ArchRule> rules = CoreArchitecture.rules(root);
         Set<String> failed = new TreeSet<>();
@@ -98,11 +124,11 @@ class ArchitectureTest {
     }
 
     @Test
-    void theCoreMainCodeFollowsTheRules() {
-        JavaClasses classes = new ClassFileImporter()
-                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-                .importPackages(CORE);
+    void theCoreMainCodeFollowsTheRules() throws URISyntaxException {
+        // All of the main code, so that a class outside pe.saly.core is seen (and fails codigo_principal_en_la_raiz).
+        JavaClasses classes = mainCode();
         assertFalse(classes.isEmpty());
+        assertTrue(classes.contain(InfoResource.class));
         for (Map.Entry<String, ArchRule> rule : CoreArchitecture.rules(CORE).entrySet()) {
             // There are no capabilities yet: here an empty rule is allowed (the fixtures prove each rule).
             EvaluationResult result = rule.getValue().allowEmptyShould(true).evaluate(classes);

@@ -413,6 +413,47 @@ jobs:
           grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:core-cold: /'
           exit "$rc"
 
+  core-outside-root:
+    name: "core: una clase fuera de pe.saly.core hace fallar la arquitectura"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165  # pinned, Temurin
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: core/pom.xml
+      - name: Espejo de Maven Central con Central de respaldo
+        run: |
+          mkdir -p "$HOME/.m2"
+          cp .github/maven/settings.xml "$HOME/.m2/settings.xml"
+          grep -q maven-central.storage-download.googleapis.com "$HOME/.m2/settings.xml"
+      - name: Sin cambios pasa; con una clase en pe.saly.orders.domain falla
+        working-directory: core
+        run: |
+          # Caso bueno: el código principal tal cual.
+          good=0; mvn -B -ntp -Dtest=ArchitectureTest test > "$RUNNER_TEMP/good.log" 2>&1 || good=$?
+          grep -h "^ARCH_CORE:codigo_principal_en_la_raiz" "$RUNNER_TEMP/good.log" | sed 's/^/GOOD: /'
+          echo "ARCH_OUTSIDE_GOOD_EXIT:$good"
+          # Caso malo: una clase del código principal fuera de la raíz (solo en este job, no se sube).
+          mkdir -p src/main/java/pe/saly/orders/domain
+          printf 'package pe.saly.orders.domain;\n\npublic record Order(String id) {}\n' \
+            > src/main/java/pe/saly/orders/domain/Order.java
+          bad=0; mvn -B -ntp -Dtest=ArchitectureTest -Dspotless.check.skip=true test > "$RUNNER_TEMP/bad.log" 2>&1 || bad=$?
+          grep -h "^ARCH_CORE:codigo_principal_en_la_raiz" "$RUNNER_TEMP/bad.log" | sed 's/^/BAD: /'
+          grep -ho "Class <pe.saly.orders.domain.Order> does not reside in a package 'pe.saly.core..'" \
+            "$RUNNER_TEMP/bad.log" | head -1 | sed 's/^/BAD: /'
+          echo "ARCH_OUTSIDE_BAD_EXIT:$bad"
+          test "$good" = 0
+          test "$bad" != 0
+          grep -q "^ARCH_CORE:codigo_principal_en_la_raiz:PASS" "$RUNNER_TEMP/good.log"
+          grep -q "^ARCH_CORE:codigo_principal_en_la_raiz:FAIL" "$RUNNER_TEMP/bad.log"
+          grep -q "Class <pe.saly.orders.domain.Order> does not reside" "$RUNNER_TEMP/bad.log"
+
   reserved-paths:
     name: rutas reservadas de la ruta (pilot, standards, .lf, analysis)
     runs-on: ubuntu-24.04
