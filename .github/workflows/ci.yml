@@ -1,0 +1,156 @@
+name: ci
+
+# Pruebas de los dos servicios, imágenes linux/arm64 con su salud revisada
+# dentro del contenedor, y la migración aplicada con Flyway 11 sobre un
+# PostgreSQL desechable. No despliega nada ni usa secretos.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pruebas (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [core, payments]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165  # pinned, Temurin
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.service }}/pom.xml
+      - name: mvn verify
+        working-directory: ${{ matrix.service }}
+        run: |
+          rc=0
+          mvn -B -ntp verify > "$RUNNER_TEMP/mvn.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/mvn.log"
+          echo "MVN_VERIFY_EXIT:${{ matrix.service }}:$rc"
+          grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:${{ matrix.service }}: /'
+          exit "$rc"
+
+  image:
+    name: imagen arm64 y salud (${{ matrix.service }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: core
+            health_path: /api/q/health
+          - service: payments
+            health_path: /q/health
+    env:
+      SERVICE: ${{ matrix.service }}
+      HEALTH_PATH: ${{ matrix.health_path }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - name: Construir la imagen linux/arm64 desde su carpeta
+        run: |
+          docker build --platform linux/arm64 -f "$SERVICE/Dockerfile" -t "saly-$SERVICE:ci" "$SERVICE"
+          echo "BUILD_EXIT:$SERVICE:0"
+      - name: Plataforma y usuario de la imagen
+        run: |
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "saly-$SERVICE:ci")
+          user=$(docker image inspect --format '{{.Config.User}}' "saly-$SERVICE:ci")
+          echo "IMAGE_PLATFORM:$SERVICE:$platform"
+          echo "IMAGE_USER:$SERVICE:$user"
+          test "$platform" = linux/arm64
+          test -n "$user" && test "${user%%:*}" != 0 && test "${user%%:*}" != root
+      - name: Arrancar sin base de datos ni red y revisar la salud dentro del contenedor
+        run: |
+          # --network none: sin base de datos, sin AWS, sin nada externo.
+          docker run -d --name svc --network none "saly-$SERVICE:ci"
+          rc=1
+          for i in $(seq 1 60); do
+            if docker exec svc curl -fsS "http://localhost:8080$HEALTH_PATH" > body.json 2>err.txt; then rc=0; break; fi
+            sleep 2
+          done
+          code=$(docker exec svc curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$HEALTH_PATH" || true)
+          echo "HEALTH_EXIT:$SERVICE:$HEALTH_PATH:$rc"
+          echo "HEALTH_HTTP:$SERVICE:$HEALTH_PATH:$code"
+          echo "HEALTH_BODY:$SERVICE:$(tr -d ' \n' < body.json)"
+          echo "CONTAINER_UID:$SERVICE:$(docker exec svc id -u)"
+          if [ "$rc" != 0 ]; then cat err.txt; docker logs svc; exit 1; fi
+          test "$code" = 200
+          python3 -c 'import json,sys; assert json.load(open("body.json"))["status"] == "UP"'
+          test "$(docker exec svc id -u)" != 0
+      - name: "core: /api/info y ninguna salud en /q/health"
+        if: matrix.service == 'core'
+        run: |
+          info=$(docker exec svc curl -fsS http://localhost:8080/api/info)
+          root=$(docker exec svc curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/q/health || true)
+          echo "INFO_BODY:core:$info"
+          echo "ROOT_HEALTH_HTTP:core:/q/health:$root"
+          python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"service": "core"}' "$info"
+          test "$root" = 404
+      - name: Registro del contenedor
+        if: always()
+        run: docker logs svc 2>&1 | tail -40 || true
+
+  migrations:
+    name: migración con Flyway 11 (PostgreSQL desechable)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          # Base desechable del job, solo en localhost: sin contraseña.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: saly_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      FLYWAY_IMAGE: flyway/flyway:11.20.3@sha256:01605f443e1a891b3762f66e66d92403c33b6e0c29099ad550af94b6c1cbc3c1
+      MIGRATIONS: core/src/main/resources/db/migration
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - name: flyway migrate, validate e info
+        run: |
+          flyway() {
+            docker run --rm --network host -v "$PWD/$MIGRATIONS:/flyway/sql:ro" "$FLYWAY_IMAGE" \
+              -url=jdbc:postgresql://localhost:5432/saly_ci -user=postgres \
+              -locations=filesystem:/flyway/sql "$@"
+          }
+          flyway version | grep -i "flyway" | head -2
+          migrate=0; flyway migrate || migrate=$?
+          echo "FLYWAY_MIGRATE_EXIT:$migrate"
+          validate=0; flyway validate || validate=$?
+          echo "FLYWAY_VALIDATE_EXIT:$validate"
+          flyway info
+          test "$migrate" = 0 && test "$validate" = 0
+      - name: La migración quedó aplicada
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGDATABASE: saly_ci
+        run: |
+          applied=$(psql -tAc "select version || ':' || success from flyway_schema_history where version = '1'")
+          rows=$(psql -tAc "select count(*) from deploy_probe")
+          echo "FLYWAY_HISTORY:V$applied"
+          echo "DEPLOY_PROBE_ROWS:$rows"
+          test "$applied" = "1:t"
+          test "$rows" = 1
