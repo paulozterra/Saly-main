@@ -35,6 +35,8 @@ negocio, pantallas, autenticación, colas ni datos reales.
   `core/src/test/java/pe/saly/architecture/`.
   - **Capacidades:** cada capacidad es un paquete `pe.saly.core.<capacidad>` con `domain`, `application` e
     `infrastructure`, y lo común va en `pe.saly.core.shared`.
+  - **Raíz:** todo el código principal de `core` está bajo `pe.saly.core`. La prueba importa todas las clases
+    compiladas de `src/main/java`, así que una clase fuera (por ejemplo `pe.saly.orders.domain`) la hace fallar.
   - **Puertos y adaptadores:** el puerto de entrada de una capacidad está en `application.port.in`, y un
     adaptador de salida en `infrastructure.adapter.out`.
   - **Ejemplos:** cada regla se prueba con clases que viven solo en las pruebas (`pe.saly.archfixture`): un

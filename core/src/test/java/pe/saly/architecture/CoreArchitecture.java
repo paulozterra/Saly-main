@@ -20,7 +20,8 @@ import java.util.function.BiPredicate;
  * <p>Convención: cada capacidad de negocio es un paquete {@code <raíz>.<capacidad>} con {@code domain},
  * {@code application} e {@code infrastructure}; lo común va en {@code <raíz>.shared}. Las clases directamente en la
  * raíz (p. ej. {@code InfoResource}) no son de ninguna capacidad. El puerto de entrada de una capacidad está en
- * {@code application.port.in}; un adaptador de salida, en {@code infrastructure.adapter.out}.
+ * {@code application.port.in}; un adaptador de salida, en {@code infrastructure.adapter.out}. Ninguna clase del código
+ * principal queda fuera de la raíz: las demás reglas solo miran lo que está bajo ella.
  */
 public final class CoreArchitecture {
 
@@ -31,6 +32,9 @@ public final class CoreArchitecture {
     /** Las reglas, en orden, por nombre. */
     public static Map<String, ArchRule> rules(String root) {
         Map<String, ArchRule> rules = new LinkedHashMap<>();
+        rules.put(
+                "codigo_principal_en_la_raiz",
+                classes().should().resideInAPackage(root + "..").as("todo el código principal está bajo " + root));
         rules.put(
                 "capacidad_con_sus_tres_capas",
                 classes()
