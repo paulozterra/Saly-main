@@ -148,9 +148,9 @@ jobs:
           PGUSER: postgres
           PGDATABASE: saly_ci
         run: |
-          applied=$(psql -tAc "select version || ':' || success from flyway_schema_history where version = '1'")
+          applied=$(psql -tAc "select version || ':' || success::text from flyway_schema_history where version = '1'")
           rows=$(psql -tAc "select count(*) from deploy_probe")
           echo "FLYWAY_HISTORY:V$applied"
           echo "DEPLOY_PROBE_ROWS:$rows"
-          test "$applied" = "1:t"
+          test "$applied" = "1:true"
           test "$rows" = 1
