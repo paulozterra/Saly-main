@@ -1,0 +1,8 @@
+{
+  "description": "Copia fijada del esquema DEPLOY_HANDOFF_PACKAGE_V2. No se edita aquí: si el original cambia, se vuelve a copiar con su commit y su huella.",
+  "file": "deploy/schema/deploy_handoff_package_v2.schema.json",
+  "source_repo": "paulozterra/lf-programming-sandbox",
+  "source_path": "pilot/deploy/deploy_handoff_package_v2.schema.json",
+  "source_commit": "58faf3f1af51c8b8ec83de3fc61ae4fc57f827a6",
+  "sha256": "0de97e6ba0703a8c04ccaa7a5b77b6b3b7b93796605fd0b4cf03051486d66fa2"
+}
