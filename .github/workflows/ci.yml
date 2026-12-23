@@ -23,7 +23,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [core, payments]
+        include:
+          # core prueba contra un PostgreSQL desechable explícito (sin DevServices);
+          # payments no usa base: imagen vacía = el servicio no se levanta.
+          - service: core
+            db_image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+          - service: payments
+            db_image: ''
+    services:
+      postgres:
+        image: ${{ matrix.db_image }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: saly_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/saly_test
+      DB_USERNAME: postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
         with:
@@ -42,6 +61,8 @@ jobs:
           cat "$RUNNER_TEMP/mvn.log"
           echo "MVN_VERIFY_EXIT:${{ matrix.service }}:$rc"
           grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:${{ matrix.service }}: /'
+          grep -h "Spotless.Java" "$RUNNER_TEMP/mvn.log" | sed 's/^/SPOTLESS:${{ matrix.service }}: /' || true
+          grep -hE "^(ARCH_|OPENAPI_|CYCLE:|HEALTH_WITH|FLYWAY_SCRIPTS)" "$RUNNER_TEMP/mvn.log" || true
           exit "$rc"
 
   image:
@@ -102,6 +123,17 @@ jobs:
           echo "ROOT_HEALTH_HTTP:core:/q/health:$root"
           python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"service": "core"}' "$info"
           test "$root" = 404
+      - name: "core: sin base, el grupo database da DOWN y el contrato publica solo GET /api/info"
+        if: matrix.service == 'core'
+        run: |
+          db=$(docker exec svc curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/q/health/group/database || true)
+          dbbody=$(docker exec svc curl -s http://localhost:8080/api/q/health/group/database | tr -d ' \n' || true)
+          docker exec svc curl -fsS "http://localhost:8080/api/q/openapi?format=json" > openapi.json
+          echo "DB_GROUP_HTTP:core:no-db:$db:$dbbody"
+          ops=$(python3 -c 'import json; d=json.load(open("openapi.json")); print(sorted((p, sorted(v)) for p, v in d["paths"].items()))')
+          echo "OPENAPI_IMAGE:core:$ops"
+          test "$db" = 503
+          test "$ops" = "[('/api/info', ['get'])]"
       - name: Registro del contenedor
         if: always()
         run: docker logs svc 2>&1 | tail -40 || true
@@ -175,3 +207,155 @@ jobs:
           python3 deploy/tools/check_packages.py --self-test || rc=$?
           echo "CHECK_PACKAGES_EXIT:$rc"
           exit "$rc"
+
+  core-image-db:
+    name: "core: imagen con PostgreSQL (salud y sin migrar al arrancar)"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: saly_app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - name: Construir la imagen linux/arm64 de core
+        run: docker build --platform linux/arm64 -f core/Dockerfile -t saly-core:ci core
+      - name: Arrancar con DB_URL, DB_USERNAME y DB_PASSWORD y revisar la salud
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGDATABASE: saly_app
+        run: |
+          docker run -d --name svc --network host \
+            -e DB_URL=jdbc:postgresql://localhost:5432/saly_app -e DB_USERNAME=postgres -e DB_PASSWORD=unused \
+            saly-core:ci
+          rc=1
+          for i in $(seq 1 60); do
+            if docker exec svc curl -fsS http://localhost:8080/api/q/health > body.json 2>/dev/null; then rc=0; break; fi
+            sleep 2
+          done
+          code=$(docker exec svc curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/q/health || true)
+          db=$(docker exec svc curl -s -w ' %{http_code}' http://localhost:8080/api/q/health/group/database | tr -d ' \n' || true)
+          tables=$(psql -tAc "select count(*) from information_schema.tables where table_schema = 'public'")
+          echo "HEALTH_EXIT:core-db:/api/q/health:$rc"
+          echo "HEALTH_HTTP:core-db:/api/q/health:$code"
+          echo "HEALTH_BODY:core-db:$(tr -d ' \n' < body.json)"
+          echo "DB_GROUP:core-db:$db"
+          echo "TABLES_AFTER_START:core-db:$tables"
+          test "$rc" = 0 && test "$code" = 200
+          case "$db" in *'"status":"UP"'*200) ;; *) exit 1 ;; esac
+          # Flyway no migra al arrancar: la base sigue vacía.
+          test "$tables" = 0
+      - name: Registro del contenedor
+        if: always()
+        run: docker logs svc 2>&1 | tail -40 || true
+
+  core-migration-cycle:
+    name: "core: ciclo de migración con Flyway 11 (V1, U1, V1)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: saly_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      FLYWAY_IMAGE: flyway/flyway:11.20.3@sha256:01605f443e1a891b3762f66e66d92403c33b6e0c29099ad550af94b6c1cbc3c1
+      MIGRATIONS: core/src/main/resources/db/migration
+      ROLLBACK: core/src/main/resources/db/rollback/U1__init.sql
+      PGHOST: localhost
+      PGUSER: postgres
+      PGDATABASE: saly_ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - name: Aplicar, revertir y volver a aplicar
+        run: |
+          flyway() {
+            docker run --rm --network host -v "$PWD/$MIGRATIONS:/flyway/sql:ro" "$FLYWAY_IMAGE" \
+              -url=jdbc:postgresql://localhost:5432/saly_ci -user=postgres \
+              -locations=filesystem:/flyway/sql "$@"
+          }
+          state() {
+            echo "$(psql -tAc "select count(*) from information_schema.tables where table_name = 'deploy_probe'"):$(psql -tAc "select count(*) from flyway_schema_history where version = '1' and success")"
+          }
+          a=0; flyway migrate || a=$?
+          s1=$(state); echo "CYCLE_APPLY:FLYWAY_EXIT:$a:table,history=$s1"
+          r=0; psql -v ON_ERROR_STOP=1 -f "$ROLLBACK" || r=$?
+          s2=$(state); echo "CYCLE_REVERT:PSQL_EXIT:$r:table,history=$s2"
+          b=0; flyway migrate || b=$?
+          v=0; flyway validate || v=$?
+          s3=$(state); echo "CYCLE_REAPPLY:FLYWAY_EXIT:$b:VALIDATE_EXIT:$v:table,history=$s3"
+          echo "CYCLE_ROWS:$(psql -tAc 'select count(*) from deploy_probe')"
+          test "$a" = 0 && test "$s1" = 1:1
+          test "$r" = 0 && test "$s2" = 0:0
+          test "$b" = 0 && test "$v" = 0 && test "$s3" = 1:1
+
+  core-verify-cold:
+    name: "core: mvn verify con la caché vacía (tiempo)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: saly_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/saly_test
+      DB_USERNAME: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165  # pinned, Temurin, sin caché
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: mvn verify con un repositorio local vacío
+        working-directory: core
+        run: |
+          repo="$RUNNER_TEMP/m2-empty"; rm -rf "$repo"
+          start=$(date +%s); rc=0
+          mvn -B -ntp -Dmaven.repo.local="$repo" verify > "$RUNNER_TEMP/mvn.log" 2>&1 || rc=$?
+          secs=$(( $(date +%s) - start ))
+          tail -40 "$RUNNER_TEMP/mvn.log"
+          echo "MVN_VERIFY_COLD_EXIT:core:$rc"
+          echo "MVN_VERIFY_COLD_SECONDS:core:$secs"
+          echo "MVN_VERIFY_COLD_REPO_MB:core:$(du -sm "$repo" | cut -f1)"
+          grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:core-cold: /'
+          exit "$rc"
+
+  reserved-paths:
+    name: rutas reservadas de la ruta (pilot, standards, .lf, analysis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # pinned
+        with:
+          persist-credentials: false
+      - name: Ninguna ruta reservada en el repo
+        run: |
+          st=0; tools/check_reserved_paths.sh --self-test || st=$?
+          echo "RESERVED_SELF_TEST_EXIT:$st"
+          rc=0; tools/check_reserved_paths.sh || rc=$?
+          echo "RESERVED_PATHS_EXIT:$rc"
+          test "$st" = 0 && test "$rc" = 0

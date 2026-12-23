@@ -11,8 +11,7 @@ class CoreTest {
 
     @Test
     void healthIsUnderApi() {
-        given().basePath("").when().get("/api/q/health")
-                .then().statusCode(200).body("status", equalTo("UP"));
+        given().basePath("").when().get("/api/q/health").then().statusCode(200).body("status", equalTo("UP"));
     }
 
     @Test
@@ -22,7 +21,6 @@ class CoreTest {
 
     @Test
     void infoNamesTheService() {
-        given().basePath("").when().get("/api/info")
-                .then().statusCode(200).body("service", equalTo("core"));
+        given().basePath("").when().get("/api/info").then().statusCode(200).body("service", equalTo("core"));
     }
 }
