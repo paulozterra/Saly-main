@@ -29,3 +29,19 @@ docker exec saly-core curl -fsS http://localhost:8080/api/q/health
 El CI (`.github/workflows/ci.yml`, en cada PR y en cada push a `main`) hace lo mismo. Corre las pruebas de los dos
 servicios. Construye las dos imágenes en un ejecutor ARM64 y arranca cada una sin red, con su `curl` de salud
 dentro del contenedor. Por último, aplica `V1__init.sql` con Flyway 11.20.3 sobre un PostgreSQL desechable.
+
+## Paquetes de despliegue
+
+En `deploy/packages/` están los paquetes `DEPLOY_HANDOFF_PACKAGE_V2` que lee el pipeline de despliegue:
+
+- `saly-main-dev-001.json`: los dos servicios, sin huecos.
+- `saly-main-gap-001.json`: el mismo paquete con dos huecos a propósito (`units.build.dockerfile` y
+  `runtime.health_path` de `core`), para probar que el despliegue se detiene.
+
+`deploy/schema/` guarda una copia fijada del esquema, con su origen y su huella en `SOURCE.json`. El job
+`paquetes` del CI corre `deploy/tools/check_packages.py --self-test`. Ese control valida cada paquete contra el
+esquema y comprueba que el commit esté en `main`, que la huella del paquete sea correcta y que el checksum de cada
+migración corresponda al archivo de ese commit. También comprueba que los huecos sean exactamente los de
+`expected_gaps.json`; el paquete `dev` no puede tener ninguno.
+
+Crear un tag `deploy/*` dispara un despliegue: aquí no se crea ninguno.

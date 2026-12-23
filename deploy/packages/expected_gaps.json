@@ -1,0 +1,10 @@
+{
+  "description": "Huecos esperados por paquete (nombres de campo sin índices). Un paquete -dev- no puede tener ninguno.",
+  "expected_gaps": {
+    "saly-main-dev-001.json": [],
+    "saly-main-gap-001.json": [
+      "runtime.health_path",
+      "units.build.dockerfile"
+    ]
+  }
+}

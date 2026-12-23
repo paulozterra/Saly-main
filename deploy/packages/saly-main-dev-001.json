@@ -1,0 +1,73 @@
+{
+  "schema_version": "DEPLOY_HANDOFF_PACKAGE_V2",
+  "project": "saly",
+  "environments": [
+    "dev"
+  ],
+  "identity": {
+    "repo": "paulozterra/saly-main",
+    "commit_sha": "94a1bd5a621dc9a9fd009f45ee5f5f86f478d159",
+    "pr": 1,
+    "chg": "CHG-1115",
+    "merged_at": "2026-12-23T18:13:51Z",
+    "package_sha256": "64f9acf23d41731f3567808d6b16055a5d86f80f1793d2f32e7ef7506e87adab"
+  },
+  "units": [
+    {
+      "name": "core",
+      "changed": true,
+      "platform": "linux/arm64",
+      "build": {
+        "context": "core",
+        "dockerfile": "core/Dockerfile"
+      }
+    },
+    {
+      "name": "payments",
+      "changed": true,
+      "platform": "linux/arm64",
+      "build": {
+        "context": "payments",
+        "dockerfile": "payments/Dockerfile"
+      }
+    }
+  ],
+  "runtime": {
+    "core": {
+      "port": 8080,
+      "health_path": "/api/q/health",
+      "env": []
+    },
+    "payments": {
+      "port": 8080,
+      "health_path": "/q/health",
+      "env": []
+    }
+  },
+  "database": {
+    "path": "core/src/main/resources/db/migration",
+    "migrations": [
+      {
+        "file": "V1__init.sql",
+        "checksum": "0e55b292f066eab4cf6031119449e573d1a2b0915a9f3dacb5800011d0d617a1",
+        "order": 1,
+        "backward_compatible": true
+      }
+    ]
+  },
+  "app_resources": {
+    "changed": false
+  },
+  "quality": {
+    "ci_status": "success",
+    "ci_run": "https://github.com/paulozterra/saly-main/actions/runs/51403945221",
+    "integration_tests": "passed"
+  },
+  "external_config": [],
+  "risk": {
+    "level": "low",
+    "breaking_changes": [],
+    "rollback": "Redesplegar la imagen anterior de cada servicio; V1 solo crea la tabla técnica deploy_probe.",
+    "maintenance_window": false
+  }
+}
