@@ -68,8 +68,9 @@ Para `core`, el CI agrega cuatro controles:
 
 **Descargas de Maven en el CI:** Maven Central a veces responde 429, así que el CI no depende de él solo.
 - **Reintentos:** `MAVEN_ARGS` reintenta con espera los 429 y 503.
-- **Espejo:** los `mvn` del CI leen `.github/maven/settings.xml`, que usa el espejo de Google y deja Central como
-  respaldo.
+- **Espejo:** los `mvn` del CI leen `.github/maven/settings.xml` como ajustes de usuario (`~/.m2/settings.xml`). Usa el
+  espejo de Google y deja Central como respaldo. No se instala en `conf/` de Maven: con el Maven 3.10 del ejecutor,
+  Central quedaba primero. El job de la caché vacía falla si Central sirve más de 10 artefactos.
 - **Imágenes:** se construyen con `--build-context`, que pone la misma base `maven` con ese `settings.xml`.
 - **Los `Dockerfile` no cambian:** quien los construya tal cual, como el despliegue, usa la base original, sin
   secretos ni configuración extra.

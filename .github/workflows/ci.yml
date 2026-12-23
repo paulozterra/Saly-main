@@ -68,11 +68,12 @@ jobs:
           cache-dependency-path: ${{ matrix.service }}/pom.xml
       - name: Espejo de Maven Central con Central de respaldo
         run: |
-          maven_home="$(mvn -v | sed -n 's/^Maven home: //p')"
-          test -n "$maven_home" && test -d "$maven_home/conf"
-          sudo cp .github/maven/settings.xml "$maven_home/conf/settings.xml"
-          grep -q maven-central.storage-download.googleapis.com "$maven_home/conf/settings.xml"
-          echo "MAVEN_MIRROR:global-settings:$maven_home/conf/settings.xml"
+          # Ajustes de usuario, no conf/settings.xml: con el Maven 3.10 del ejecutor, el archivo
+          # de la instalación deja Central antes que el espejo (medido: 902 de 1937 artefactos).
+          mkdir -p "$HOME/.m2"
+          cp .github/maven/settings.xml "$HOME/.m2/settings.xml"
+          grep -q maven-central.storage-download.googleapis.com "$HOME/.m2/settings.xml"
+          echo "MAVEN_MIRROR:user-settings:$HOME/.m2/settings.xml:$(mvn -v | sed -n 's/^Apache Maven \([^ ]*\).*/\1/p')"
       - name: mvn verify
         working-directory: ${{ matrix.service }}
         run: |
@@ -387,11 +388,12 @@ jobs:
           java-version: '21'
       - name: Espejo de Maven Central con Central de respaldo
         run: |
-          maven_home="$(mvn -v | sed -n 's/^Maven home: //p')"
-          test -n "$maven_home" && test -d "$maven_home/conf"
-          sudo cp .github/maven/settings.xml "$maven_home/conf/settings.xml"
-          grep -q maven-central.storage-download.googleapis.com "$maven_home/conf/settings.xml"
-          echo "MAVEN_MIRROR:global-settings:$maven_home/conf/settings.xml"
+          # Ajustes de usuario, no conf/settings.xml: con el Maven 3.10 del ejecutor, el archivo
+          # de la instalación deja Central antes que el espejo (medido: 902 de 1937 artefactos).
+          mkdir -p "$HOME/.m2"
+          cp .github/maven/settings.xml "$HOME/.m2/settings.xml"
+          grep -q maven-central.storage-download.googleapis.com "$HOME/.m2/settings.xml"
+          echo "MAVEN_MIRROR:user-settings:$HOME/.m2/settings.xml:$(mvn -v | sed -n 's/^Apache Maven \([^ ]*\).*/\1/p')"
       - name: mvn verify con un repositorio local vacío
         working-directory: core
         run: |
@@ -404,7 +406,10 @@ jobs:
           echo "MVN_VERIFY_COLD_SECONDS:core:$secs"
           echo "MVN_VERIFY_COLD_REPO_MB:core:$(du -sm "$repo" | cut -f1)"
           find "$repo" -name _remote.repositories -print0 | xargs -0 cat | grep -oE '>[A-Za-z0-9_.-]+=' \
-            | sort | uniq -c | sed 's/^ */MAVEN_SOURCES:core-cold: /'
+            | sort | uniq -c | sed 's/^ */MAVEN_SOURCES:core-cold: /' | tee "$RUNNER_TEMP/sources.txt"
+          central=$(awk '/>central=/{print $2}' "$RUNNER_TEMP/sources.txt"); central=${central:-0}
+          echo "MAVEN_CENTRAL_ARTIFACTS:core-cold:$central"
+          if [ "$rc" = 0 ] && [ "$central" -gt 10 ]; then echo "::error::Central sirvió $central artefactos: el espejo no se aplicó"; rc=1; fi
           grep -h "Tests run:" "$RUNNER_TEMP/mvn.log" | tail -1 | sed 's/^/TESTS:core-cold: /'
           exit "$rc"
 
